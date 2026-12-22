@@ -41,6 +41,13 @@ function parts(title,body){return `<div class="form-section"><h3>${esc(title)}</
 function statePill(id,enabled){return serviceStatePill(state.rules.find(s=>s.id===id),enabled);}
 function listenerActions(r){return `<div class="actions">${statePill(r.id,r.enabled)}${ibtn(r.enabled?'停用主规则':'启用主规则','toggle:'+r.id,'power')}${ibtn('编辑主规则','edit:rules:'+r.id,'edit')}${ibtn('删除主规则','delete:rules:'+r.id,'trash')}</div>`;}
 function backendName(r){return r.backend==='bookmarks'?'内置轻面板':r.backend==='wol'?'内置 WOL':r.target;}
+function routeBackendMarkup(rule,sub,result){
+ const builtIn=['bookmarks','wol'].includes(sub.backend);
+ const failed=result?.state==='error',reachable=result?.state==='reachable';
+ const checkable=rule.enabled&&sub.enabled&&!builtIn;
+ const status=checkable?`<span title="${esc(result?.message||'未检查')}">${failed?pill('失败','error'):reachable?pill('正常','good'):pill('未检查')}</span>`:'';
+ return `<div class="route-backend"><small>后端服务</small><p class="route-target"><span>${esc(backendName(sub))}</span>${status}</p>${builtIn?`<small>${sub.publicAccess?'免密码访问':'独立密码保护'}</small>`:''}${checkable&&failed?`<p class="form-error">${esc(result.message)}</p>`:''}</div>`;
+}
 function routeAccessLinks(rule,sub){
  const port=rule.listen.slice(rule.listen.lastIndexOf(':')+1),scheme=rule.tls?'https':'http';
  const hosts=(sub.domains||[]).filter(h=>h&&!h.includes('*'));
@@ -53,7 +60,7 @@ function proxyPage(){
   return `<section data-rule-id="${esc(r.id)}" class="proxy-rule">`+panel(r.name,`${r.tls?'HTTPS':'HTTP'} · ${r.listen} · ${r.network==='ipv6'?'仅 IPv6':r.network==='ipv4'?'仅 IPv4':r.network==='dual'?'IPv4 / IPv6':'兼容监听'}${r.openFirewall?' · 已申请自动放行':''}`,
    `<div class="panel-body rule-status" data-rule-status="${esc(r.id)}">${ruleStatusMarkup(r)}</div>`+(st?.state==='error'?`<div class="panel-body">${notice(st.message,true)}</div>`:st?.message?.includes('共享端口')?`<div class="listener-status">${statusNote(st.message.replace(/^监听正常/,'运行正常'))}</div>`:'')+
    `<div class="child-toolbar"><span>${(r.routes||[]).length} 条子规则</span>${btn('添加子规则','route-add:'+r.id,'plus')}</div>`+
-   ((r.routes||[]).length?r.routes.map(sub=>`<article class="route-row"><div class="route-title"><strong>${esc(sub.name)}</strong>${pill(sub.enabled?'已启用':'已停用',sub.enabled?'blue':'')}</div><div class="route-flow"><div><small>前端域名 · 路径 ${esc(sub.pathPrefix||'/')}</small><p>${esc(sub.domains.length?sub.domains.join(' · '):'默认入口（全部域名）')}</p>${routeAccessLinks(r,sub)}</div><span class="flow-arrow">→</span><div><small>后端服务</small><p>${esc(backendName(sub))}</p>${['bookmarks','wol'].includes(sub.backend)?`<small>${sub.publicAccess?'免密码访问':'独立密码保护'}</small>`:''}</div></div><div class="actions">${ibtn(sub.enabled?'停用子规则':'启用子规则','route-toggle:'+r.id+':'+sub.id,'power')}${ibtn('编辑子规则','route-edit:'+r.id+':'+sub.id,'edit')}${ibtn('删除子规则','route-delete:'+r.id+':'+sub.id,'trash')}</div></article>`).join(''):empty('添加第一条子规则','选择前端域名，以及外部 Web 服务、内置轻面板或 WOL。')),listenerActions(r)+ibtn('检查后端','rule-check:'+r.id,'refresh'))+'</section>';
+   ((r.routes||[]).length?r.routes.map(sub=>`<article class="route-row"><div class="route-title"><strong>${esc(sub.name)}</strong>${pill(sub.enabled?'已启用':'已停用',sub.enabled?'blue':'')}</div><div class="route-flow"><div><small>前端域名 · 路径 ${esc(sub.pathPrefix||'/')}</small><p>${esc(sub.domains.length?sub.domains.join(' · '):'默认入口（全部域名）')}</p>${routeAccessLinks(r,sub)}</div><span class="flow-arrow">→</span>${routeBackendMarkup(r,sub,st?.routeBackends?.[sub.id])}</div><div class="actions">${ibtn(sub.enabled?'停用子规则':'启用子规则','route-toggle:'+r.id+':'+sub.id,'power')}${ibtn('编辑子规则','route-edit:'+r.id+':'+sub.id,'edit')}${ibtn('删除子规则','route-delete:'+r.id+':'+sub.id,'trash')}</div></article>`).join(''):empty('添加第一条子规则','选择前端域名，以及外部 Web 服务、内置轻面板或 WOL。')),listenerActions(r)+ibtn('检查后端','rule-check:'+r.id,'refresh'))+'</section>';
  }).join(''):panel('反向代理','先创建监听入口，再添加子规则',empty('暂无主规则','例如使用一个 HTTPS 端口承接多个服务域名。')));
 }
 function forwardRulesPage(){const rules=state.config.rules.filter(r=>r.kind!=='web');return ruleToolbar('forwards')+notice('远程桌面建议使用 TCP + UDP。内核加速支持 IPv4 / IPv6 同地址族转发，需 host 网络、防火墙授权及对应 NAT 支持。兼容转发支持域名及 IPv4 ↔ IPv6 互转。同端口可分别创建仅 IPv4、仅 IPv6 规则。')+panel('转发规则','独立启停，与反向代理分开管理',rules.length?ruleRows(rules):empty('暂无端口转发','按协议创建监听端口与目标主机。'))+advanced('路由器 UPnP 端口保护',forwardPortProtectionPanel(),!!state.upnpPorts?.enabled);}

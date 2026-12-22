@@ -15,13 +15,14 @@ import (
 )
 
 type RuleStatus struct {
-	ID       string         `json:"id"`
-	State    string         `json:"state"`
-	Message  string         `json:"message"`
-	Listener StatusPart     `json:"listener"`
-	Firewall StatusPart     `json:"firewall"`
-	Backend  StatusPart     `json:"backend"`
-	Traffic  *TrafficStatus `json:"traffic,omitempty"`
+	ID            string                `json:"id"`
+	State         string                `json:"state"`
+	Message       string                `json:"message"`
+	Listener      StatusPart            `json:"listener"`
+	Firewall      StatusPart            `json:"firewall"`
+	Backend       StatusPart            `json:"backend"`
+	RouteBackends map[string]StatusPart `json:"routeBackends,omitempty"`
+	Traffic       *TrafficStatus        `json:"traffic,omitempty"`
 }
 type StatusPart struct {
 	State   string `json:"state"`

@@ -20,7 +20,7 @@ type diagnosticCache struct {
 	checked  time.Time
 	values   map[string]any
 	backends sync.Map
-	slots    chan struct{}
+	checking map[string]struct{}
 }
 
 func (d *diagnosticCache) snapshot() map[string]any {
@@ -109,6 +109,7 @@ func (d *diagnosticCache) refresh(f *Firewall) {
 type backendResult struct {
 	revision string
 	part     StatusPart
+	routes   map[string]StatusPart
 }
 
 func (a *App) ruleStatuses(revision string) []RuleStatus {
@@ -118,6 +119,7 @@ func (a *App) ruleStatuses(revision string) []RuleStatus {
 			result := value.(backendResult)
 			if result.revision == revision {
 				list[i].Backend = result.part
+				list[i].RouteBackends = result.routes
 			}
 		}
 	}
@@ -130,19 +132,24 @@ func (a *App) checkBackend(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &q) {
 		return
 	}
-	a.diagnostics.mu.Lock()
-	if a.diagnostics.slots == nil {
-		a.diagnostics.slots = make(chan struct{}, 2)
-	}
-	slots := a.diagnostics.slots
-	a.diagnostics.mu.Unlock()
-	select {
-	case slots <- struct{}{}:
-		defer func() { <-slots }()
-	default:
+	d := &a.diagnostics
+	d.mu.Lock()
+	_, alreadyChecking := d.checking[q.ID]
+	if alreadyChecking || len(d.checking) >= 2 {
+		d.mu.Unlock()
 		fail(w, 429, "已有检查正在运行")
 		return
 	}
+	if d.checking == nil {
+		d.checking = make(map[string]struct{})
+	}
+	d.checking[q.ID] = struct{}{}
+	d.mu.Unlock()
+	defer func() {
+		d.mu.Lock()
+		delete(d.checking, q.ID)
+		d.mu.Unlock()
+	}()
 	cfg, revision := a.store.snapshotRevision()
 	var rule *Rule
 	for _, v := range cfg.Rules {
@@ -156,56 +163,84 @@ func (a *App) checkBackend(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "规则不存在")
 		return
 	}
-	result := StatusPart{State: "reachable", Message: "TCP 连接可达；不代表应用或公网访问正常"}
-	type target struct {
-		address, serverName string
-		tls, skip           bool
-	}
-	targets := []target{}
-	if rule.Kind == "udp" {
-		result = StatusPart{State: "unchecked", Message: "UDP 无通用握手，需使用实际业务验证"}
-	} else if rule.Kind != "web" {
-		targets = append(targets, target{address: rule.Target})
-	} else {
-		for _, route := range rule.Routes {
-			if !route.Enabled || route.Backend == "bookmarks" || route.Backend == "wol" {
-				continue
-			}
-			u, e := proxyTargetURL(route.Target)
-			if e != nil {
-				continue
-			}
-			port := u.Port()
-			if port == "" {
-				port = "80"
-				if u.Scheme == "https" {
-					port = "443"
-				}
-			}
-			targets = append(targets, target{address: net.JoinHostPort(u.Hostname(), port), serverName: u.Hostname(), tls: u.Scheme == "https", skip: route.SkipTLSVerify})
-		}
-		if len(targets) == 0 {
-			result = StatusPart{State: "unchecked", Message: "没有需要检查的外部后端"}
-		}
-	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	for _, t := range targets {
-		dial := net.Dialer{Timeout: 3 * time.Second}
-		conn, e := dial.DialContext(ctx, "tcp", t.address)
-		if e == nil {
-			if t.tls {
-				secure := tls.Client(conn, &tls.Config{ServerName: t.serverName, MinVersion: tls.VersionTLS12, InsecureSkipVerify: t.skip})
-				e = secure.HandshakeContext(ctx)
-			}
-			conn.Close()
+	result := backendResult{revision: revision}
+	switch rule.Kind {
+	case "web":
+		result.part, result.routes = checkRouteBackends(ctx, rule.Routes)
+	case "udp":
+		result.part = checkedBackendStatus("unchecked", "UDP 无通用握手，需使用实际业务验证")
+	default:
+		result.part = probeBackend(ctx, rule.Target, nil)
+	}
+	if r.Context().Err() != nil {
+		return
+	}
+	d.backends.Store(q.ID, result)
+	respond(w, 200, map[string]any{"ok": true, "backend": result.part, "routeBackends": result.routes})
+}
+
+func checkRouteBackends(ctx context.Context, routes []WebRoute) (StatusPart, map[string]StatusPart) {
+	results := make([]StatusPart, len(routes))
+	var checks sync.WaitGroup
+	// Give all 128 supported routes a probe within the overall check timeout.
+	slots := make(chan struct{}, 32)
+	for i, route := range routes {
+		if !route.Enabled || route.Backend == "bookmarks" || route.Backend == "wol" {
+			continue
 		}
-		if e != nil {
-			result = StatusPart{State: "error", Message: fmt.Sprintf("%s 连接失败：%v", t.address, e)}
-			break
+		slots <- struct{}{}
+		checks.Go(func() {
+			defer func() { <-slots }()
+			u, err := proxyTargetURL(route.Target)
+			if err != nil {
+				results[i] = checkedBackendStatus("error", err.Error())
+				return
+			}
+			var config *tls.Config
+			if u.Scheme == "https" {
+				config = &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12, InsecureSkipVerify: route.SkipTLSVerify}
+			}
+			results[i] = probeBackend(ctx, originAddress(u), config)
+		})
+	}
+	checks.Wait()
+
+	byRoute := make(map[string]StatusPart)
+	var summary StatusPart
+	for i, result := range results {
+		if result.State == "" {
+			continue
+		}
+		byRoute[routes[i].ID] = result
+		if summary.State == "" || (summary.State != "error" && result.State == "error") {
+			summary = result
 		}
 	}
-	result.Message += " · " + time.Now().Format(time.RFC3339)
-	a.diagnostics.backends.Store(q.ID, backendResult{revision: revision, part: result})
-	respond(w, 200, map[string]any{"ok": true, "backend": result})
+	if len(byRoute) == 0 {
+		summary = checkedBackendStatus("unchecked", "没有需要检查的外部后端")
+	}
+	return summary, byRoute
+}
+
+func probeBackend(ctx context.Context, address string, config *tls.Config) StatusPart {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	dialer := net.Dialer{}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return checkedBackendStatus("error", fmt.Sprintf("%s 连接失败：%v", address, err))
+	}
+	defer conn.Close()
+	if config != nil {
+		if err := tls.Client(conn, config).HandshakeContext(ctx); err != nil {
+			return checkedBackendStatus("error", fmt.Sprintf("%s TLS 握手失败：%v", address, err))
+		}
+	}
+	return checkedBackendStatus("reachable", "TCP 连接可达；不代表应用或公网访问正常")
+}
+
+func checkedBackendStatus(state, message string) StatusPart {
+	return StatusPart{State: state, Message: message + " · " + time.Now().Format(time.RFC3339)}
 }
