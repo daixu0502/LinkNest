@@ -96,4 +96,4 @@ python scripts/publish-wsl.py --source-worktree .tools/release-VERSION-source --
 
 1.2.1 起，验收目录默认跟随源码版本。需要代理访问 Docker Hub 时，可为 `publish-wsl.py` 追加 `--registry-proxy http://代理地址:端口`，显式传给 WSL 中的仓库命令及 Buildx；不切换 Docker context 或构建主机。
 
-安全门禁使用 Go 1.26.11 和官方 `govulncheck v1.9.0`，扫描失败时不得部署。可在 WSL Go 容器中执行 `go install golang.org/x/vuln/cmd/govulncheck@v1.9.0` 提前准备模块缓存；扫描仍需联网查询模块声明和漏洞库。`release-wsl.py --proxy http://代理地址:端口` 可指定代理。检查结果仅覆盖 Go 漏洞数据库与已识别调用路径，不代表宿主 Linux 内核或全部系统包没有漏洞。
+安全门禁使用 Go 1.26.12 和官方 `govulncheck v1.9.0`，扫描失败时不得部署。可在 WSL Go 容器中执行 `go install golang.org/x/vuln/cmd/govulncheck@v1.9.0` 提前准备模块缓存；扫描仍需联网查询模块声明和漏洞库。`release-wsl.py --proxy http://代理地址:端口` 可指定代理。检查结果仅覆盖 Go 漏洞数据库与已识别调用路径，不代表宿主 Linux 内核或全部系统包没有漏洞。

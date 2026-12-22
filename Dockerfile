@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM golang:1.26.11-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.26.12-bookworm AS build
 ARG TARGETARCH
 ARG GOPROXY=https://proxy.golang.org,direct
 ENV CGO_ENABLED=0 GOMAXPROCS=2 GOMEMLIMIT=256MiB
